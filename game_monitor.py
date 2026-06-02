@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
 ╔═══════════════════════════════════════════════════════════╗
-║              GAME PERFORMANCE MONITOR v1.0                ║
-║   CPU | GPU | RAM | Latência | Packet Loss                ║
+║               GAME PERFORMANCE MONITOR v1.1               ║
+║   CPU | GPU | RAM | Latência | Packet Loss | FPS          ║
 ╚═══════════════════════════════════════════════════════════╝
 
 Uso:
@@ -44,6 +44,7 @@ def check_dependencies():
         import GPUtil
     except ImportError:
         missing.append("GPUtil")
+        
     if missing:
         print(f"[!] Instalando dependências: {', '.join(missing)}")
         subprocess.check_call([sys.executable, "-m", "pip", "install"] + missing,
@@ -67,17 +68,13 @@ CONFIG = {
     "pid_file":   SCRIPT_DIR / ".game_monitor.pid",
     "stop_file":  SCRIPT_DIR / ".game_monitor.stop",
     "output_dir": SCRIPT_DIR / "monitor_reports",
-    "ping_host":  "8.8.8.8",   # Host para medir latência
-    "ping_count": 3,            # Pings por amostra
-    "interval":   1,            # Intervalo padrão (segundos)
+    "ping_host":  "10.132.104.123",  # Ajuste para o IP do seu Celular (Client)
+    "ping_count": 3,            
+    "interval":   2,            
 }
 
 # ─────────────────────────────────────────────
 #  Coletor de métricas
-#  ➕ Para adicionar nova métrica:
-#     1. Crie o método  collect_<nome>(self)  retornando um dict
-#     2. Adicione "<nome>" na lista self.enabled_metrics
-#     3. Pronto — aparece automaticamente no CSV!
 # ─────────────────────────────────────────────
 class MetricsCollector:
 
@@ -87,12 +84,9 @@ class MetricsCollector:
             "cpu",
             "ram",
             "gpu",
+            "fps",               # <-- FPS Adicionado aqui
             "network_latency",
             "network_packetloss",
-            # ── Métricas extras (descomente para ativar) ──
-            # "disk",
-            # "temperature",
-            # "battery",
         ]
         # Aquece o cpu_percent (1ª leitura é sempre 0.0)
         psutil.cpu_percent(interval=None)
@@ -139,6 +133,18 @@ class MetricsCollector:
         except Exception:
             return empty
 
+    def collect_fps(self):
+        """
+        Coleta de FPS.
+        Nota de arquitetura: O Python nativo não lê FPS diretamente do buffer do jogo.
+        Para preencher este dado em tempo real no Windows, seria necessário usar `ctypes` 
+        para ler a memória compartilhada (Shared Memory) do RTSS (MSI Afterburner) 
+        ou consumir a API de telemetria do próprio Sunshine.
+        """
+        fps_atual = None 
+        # Exemplo de lógica futura: fps_atual = read_rtss_shared_memory()
+        return {"fps": fps_atual}
+
     def collect_network_latency(self):
         import re
         host = CONFIG["ping_host"]
@@ -179,44 +185,6 @@ class MetricsCollector:
             pass
         return {"network_packet_loss_percent": loss}
 
-    # ── Métricas extras ────────────────────────
-
-    def collect_disk(self):
-        """Uso do disco e I/O acumulado."""
-        disk = psutil.disk_usage("/")
-        io   = psutil.disk_io_counters()
-        return {
-            "disk_usage_percent": disk.percent,
-            "disk_read_mb":  round(io.read_bytes  / 1e6, 2) if io else None,
-            "disk_write_mb": round(io.write_bytes / 1e6, 2) if io else None,
-        }
-
-    def collect_temperature(self):
-        """Temperaturas via sensores (Linux/macOS)."""
-        result = {}
-        try:
-            sensors = psutil.sensors_temperatures()
-            if sensors:
-                for name, entries in sensors.items():
-                    for i, entry in enumerate(entries):
-                        result[f"temp_{name}_{i}_c"] = round(entry.current, 1)
-        except AttributeError:
-            result["temp_cpu_c"] = None
-        return result
-
-    def collect_battery(self):
-        """Status da bateria (notebooks)."""
-        try:
-            bat = psutil.sensors_battery()
-            if bat:
-                return {
-                    "battery_percent":  round(bat.percent, 1),
-                    "battery_charging": bat.power_plugged,
-                }
-        except Exception:
-            pass
-        return {"battery_percent": None, "battery_charging": None}
-
     # ── Engine ─────────────────────────────────
 
     def collect_all(self):
@@ -247,7 +215,7 @@ class GameMonitor:
         signal.signal(signal.SIGTERM, self._handle_stop)
         signal.signal(signal.SIGINT,  self._handle_stop)
 
-        bar = "═" * 54
+        bar = "═" * 65
         print(f"\n{bar}")
         print(f"  🎮 GAME MONITOR INICIADO")
         print(f"  PID      : {os.getpid()}")
@@ -257,13 +225,11 @@ class GameMonitor:
         print(f"  Ctrl+C  ou  python game_monitor.py stop  para parar")
         print(f"{bar}\n")
 
-        # Limpa arquivo de stop anterior
         if CONFIG["stop_file"].exists():
             CONFIG["stop_file"].unlink()
 
-        time.sleep(0.2)  # estabiliza cpu_percent
+        time.sleep(0.2)
         while self.running:
-            # Verifica se foi solicitado parar
             if CONFIG["stop_file"].exists():
                 self.running = False
                 break
@@ -280,15 +246,17 @@ class GameMonitor:
         cpu  = d.get("cpu_usage_percent", "?")
         ram  = d.get("ram_usage_percent", "?")
         gpu  = d.get("gpu_usage_percent")
+        fps  = d.get("fps")
         lat  = d.get("network_latency_ms")
         loss = d.get("network_packet_loss_percent")
 
         gpu_s  = f"{gpu}%"  if gpu  is not None else "N/A"
+        fps_s  = str(fps)   if fps  is not None else "N/A"
         lat_s  = f"{lat}ms" if lat  is not None else "timeout"
         loss_s = f"{loss}%" if loss is not None else "?"
 
         print(f"[{ts}]  CPU:{cpu:>5}%  RAM:{ram:>5}%  "
-              f"GPU:{gpu_s:>7}  Lat:{lat_s:>8}  Loss:{loss_s:>5}")
+              f"GPU:{gpu_s:>7}  FPS:{fps_s:>4}  Lat:{lat_s:>8}  Loss:{loss_s:>5}")
 
     def _handle_stop(self, signum, frame):
         self.running = False
@@ -318,7 +286,7 @@ class GameMonitor:
 
     def _print_summary(self, csv_path):
         n   = len(self.records)
-        bar = "═" * 54
+        bar = "═" * 65
 
         def avg(key):
             v = [r[key] for r in self.records if r.get(key) not in (None, "")]
@@ -335,6 +303,11 @@ class GameMonitor:
         print(f"  RAM  — média: {avg('ram_usage_percent')}%   pico: {mx('ram_usage_percent')}%")
         if GPU_AVAILABLE:
             print(f"  GPU  — média: {avg('gpu_usage_percent')}%   pico: {mx('gpu_usage_percent')}%")
+        
+        # Só exibe se houver dados reais de FPS salvos
+        if avg('fps') != "N/A":
+            print(f"  FPS  — média: {avg('fps')}       pico: {mx('fps')}")
+            
         print(f"  Lat  — média: {avg('network_latency_ms')}ms  pico: {mx('network_latency_ms')}ms")
         print(f"  Loss — média: {avg('network_packet_loss_percent')}%")
         print(f"{bar}")
@@ -427,7 +400,7 @@ def cmd_report(args):
 
     latest = reports[-1]
     print(f"\n📂 {latest.name}")
-    bar = "═" * 54
+    bar = "═" * 65
     print(bar)
 
     with open(latest, newline="", encoding="utf-8") as f:
@@ -440,7 +413,7 @@ def cmd_report(args):
     print(f"  Amostras : {len(rows)}")
     print(f"  Início   : {rows[0].get('timestamp','?')}")
     print(f"  Fim      : {rows[-1].get('timestamp','?')}")
-    print(f"{'─'*54}")
+    print(f"{'─'*65}")
 
     for col in [k for k in rows[0] if k != "timestamp"]:
         vals = []
