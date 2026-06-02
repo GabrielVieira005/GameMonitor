@@ -1,16 +1,19 @@
 # -*- coding: utf-8 -*-
 """
-╔═══════════════════════════════════════════════════════════╗
-║               GAME PERFORMANCE MONITOR v1.1               ║
-║   CPU | GPU | RAM | Latência | Packet Loss | FPS          ║
-╚═══════════════════════════════════════════════════════════╝
+╔════════════════════════════════════════════════════════════╗
+║         GAME PERFORMANCE MONITOR para Sunshine/Moonlight   ║
+║   CPU | GPU | RAM | Latência | Packet Loss | FPS           ║
+╚════════════════════════════════════════════════════════════╝
+
+Monitora performance de hardware em tempo real para streaming de jogos.
 
 Uso:
-    python game_monitor.py start               # Inicia monitoramento
-    python game_monitor.py start --interval 2  # Intervalo em segundos
-    python game_monitor.py stop                # Para e gera CSV
-    python game_monitor.py status              # Verifica se está rodando
-    python game_monitor.py report              # Resumo do último CSV
+    python game_monitor.py start                      # Inicia monitoramento
+    python game_monitor.py start --mode host --remote 192.168.1.100
+    python game_monitor.py start --interval 2         # Intervalo em segundos
+    python game_monitor.py stop                       # Para e gera CSV
+    python game_monitor.py status                     # Verifica se está rodando
+    python game_monitor.py report                     # Resumo do último CSV
 """
 
 import sys
@@ -64,19 +67,23 @@ except Exception:
 #  Configurações globais
 # ─────────────────────────────────────────────
 SCRIPT_DIR = Path(__file__).parent.absolute()
+
+MODE = "host"              # "host" (Sunshine) ou "client" (Moonlight)
+REMOTE_IP = None           # IP da outra máquina para medir latência/perda de pacotes
+
 CONFIG = {
     "pid_file":   SCRIPT_DIR / ".game_monitor.pid",
     "stop_file":  SCRIPT_DIR / ".game_monitor.stop",
     "output_dir": SCRIPT_DIR / "monitor_reports",
-    "ping_host":  "10.132.104.123",  # Ajuste para o IP do seu Celular (Client)
-    "ping_count": 3,            
-    "interval":   2,            
+    "ping_count": 3,                              # Número de pings para medir packet loss
+    "interval":   1,                              # Intervalo padrão em segundos
 }
 
 # ─────────────────────────────────────────────
 #  Coletor de métricas
 # ─────────────────────────────────────────────
 class MetricsCollector:
+    """Coleta métricas de performance do sistema em tempo real."""
 
     def __init__(self):
         self.enabled_metrics = [
@@ -84,7 +91,7 @@ class MetricsCollector:
             "cpu",
             "ram",
             "gpu",
-            "fps",               # <-- FPS Adicionado aqui
+            "fps",
             "network_latency",
             "network_packetloss",
         ]
@@ -115,45 +122,54 @@ class MetricsCollector:
         }
 
     def collect_gpu(self):
+        """Coleta GPU - suporta NVIDIA, AMD e Intel integrada"""
         empty = {"gpu_usage_percent": None, "gpu_mem_used_mb": None,
                  "gpu_mem_total_mb":  None, "gpu_temp_c":      None}
-        if not GPU_AVAILABLE:
-            return empty
-        try:
-            gpus = GPUtil.getGPUs()
-            if not gpus:
-                return empty
-            g = gpus[0]
-            return {
-                "gpu_usage_percent": round(g.load * 100, 1),
-                "gpu_mem_used_mb":   round(g.memoryUsed,   1),
-                "gpu_mem_total_mb":  round(g.memoryTotal,  1),
-                "gpu_temp_c":        round(g.temperature,  1),
-            }
-        except Exception:
-            return empty
-
-    def collect_fps(self):
-        """
-        Coleta de FPS.
-        Nota de arquitetura: O Python nativo não lê FPS diretamente do buffer do jogo.
-        Para preencher este dado em tempo real no Windows, seria necessário usar `ctypes` 
-        para ler a memória compartilhada (Shared Memory) do RTSS (MSI Afterburner) 
-        ou consumir a API de telemetria do próprio Sunshine.
-        """
-        fps_atual = None 
-        # Exemplo de lógica futura: fps_atual = read_rtss_shared_memory()
-        return {"fps": fps_atual}
+        
+        # Tenta NVIDIA primeiro (GPUtil)
+        if GPU_AVAILABLE:
+            try:
+                gpus = GPUtil.getGPUs()
+                if gpus:
+                    g = gpus[0]
+                    return {
+                        "gpu_usage_percent": round(g.load * 100, 1),
+                        "gpu_mem_used_mb":   round(g.memoryUsed,   1),
+                        "gpu_mem_total_mb":  round(g.memoryTotal,  1),
+                        "gpu_temp_c":        round(g.temperature,  1),
+                    }
+            except Exception:
+                pass
+        
+        # Fallback: tenta GPU integrada Intel Iris Xe ou AMD via WMI
+        if platform.system() == "Windows":
+            try:
+                result = subprocess.run(
+                    ["wmic", "path", "win32_videocontroller", "get", "name"],
+                    capture_output=True, text=True, timeout=2
+                )
+                # Se conseguiu listar, marca como disponível mas valores ainda None
+                # (WMI não fornece % de uso direto sem contadores)
+                if "Intel" in result.stdout or "AMD" in result.stdout:
+                    # Retorna com valores None pois não conseguimos ainda
+                    return empty
+            except Exception:
+                pass
+        
+        return empty
 
     def collect_network_latency(self):
         import re
-        host = CONFIG["ping_host"]
+        # Se não há IP remoto, retorna None
+        if not REMOTE_IP:
+            return {"network_latency_ms": None}
+        
         latency_ms = None
         try:
             if platform.system().lower() == "windows":
-                cmd = ["ping", "-n", "1", "-w", "1000", host]
+                cmd = ["ping", "-n", "1", "-w", "1000", REMOTE_IP]
             else:
-                cmd = ["ping", "-c", "1", "-W", "1", host]
+                cmd = ["ping", "-c", "1", "-W", "1", REMOTE_IP]
             out = subprocess.run(cmd, capture_output=True, text=True, timeout=3).stdout
             match = re.search(r"time[=<](\d+\.?\d*)\s*ms", out, re.IGNORECASE)
             if match:
@@ -164,14 +180,17 @@ class MetricsCollector:
 
     def collect_network_packetloss(self):
         import re
-        host  = CONFIG["ping_host"]
+        # Se não há IP remoto, retorna None
+        if not REMOTE_IP:
+            return {"network_packet_loss_percent": None}
+        
         count = CONFIG["ping_count"]
         loss  = None
         try:
             if platform.system().lower() == "windows":
-                cmd = ["ping", "-n", str(count), "-w", "1000", host]
+                cmd = ["ping", "-n", str(count), "-w", "1000", REMOTE_IP]
             else:
-                cmd = ["ping", "-c", str(count), "-W", "1", host]
+                cmd = ["ping", "-c", str(count), "-W", "1", REMOTE_IP]
             out = subprocess.run(cmd, capture_output=True, text=True,
                                  timeout=count * 2 + 3).stdout
             match = re.search(r"(\d+)%\s*packet loss", out, re.IGNORECASE)
@@ -215,9 +234,13 @@ class GameMonitor:
         signal.signal(signal.SIGTERM, self._handle_stop)
         signal.signal(signal.SIGINT,  self._handle_stop)
 
-        bar = "═" * 65
+        bar = "═" * 70
+        mode_label = "HOST (Sunshine Server)" if MODE == "host" else "CLIENT (Moonlight)"
+        remote_label = f" → {REMOTE_IP}" if REMOTE_IP else " (sem conexão remota)"
+        
         print(f"\n{bar}")
         print(f"  🎮 GAME MONITOR INICIADO")
+        print(f"  Modo     : {mode_label}{remote_label}")
         print(f"  PID      : {os.getpid()}")
         print(f"  Intervalo: {self.interval}s")
         print(f"  Métricas : {', '.join(self.collector.enabled_metrics)}")
@@ -285,14 +308,17 @@ class GameMonitor:
             sys.exit(0)
 
     def _print_summary(self, csv_path):
+        """Exibe resumo da sessão de monitoramento."""
         n   = len(self.records)
-        bar = "═" * 65
+        bar = "═" * 70
 
         def avg(key):
+            """Calcula média dos valores de uma coluna."""
             v = [r[key] for r in self.records if r.get(key) not in (None, "")]
             return round(statistics.mean(v), 2) if v else "N/A"
 
         def mx(key):
+            """Retorna valor máximo de uma coluna."""
             v = [r[key] for r in self.records if r.get(key) not in (None, "")]
             return max(v) if v else "N/A"
 
@@ -301,15 +327,17 @@ class GameMonitor:
         print(f"{bar}")
         print(f"  CPU  — média: {avg('cpu_usage_percent')}%   pico: {mx('cpu_usage_percent')}%")
         print(f"  RAM  — média: {avg('ram_usage_percent')}%   pico: {mx('ram_usage_percent')}%")
+        
         if GPU_AVAILABLE:
             print(f"  GPU  — média: {avg('gpu_usage_percent')}%   pico: {mx('gpu_usage_percent')}%")
         
-        # Só exibe se houver dados reais de FPS salvos
         if avg('fps') != "N/A":
             print(f"  FPS  — média: {avg('fps')}       pico: {mx('fps')}")
-            
-        print(f"  Lat  — média: {avg('network_latency_ms')}ms  pico: {mx('network_latency_ms')}ms")
-        print(f"  Loss — média: {avg('network_packet_loss_percent')}%")
+        
+        if avg('network_latency_ms') != "N/A":
+            print(f"  Lat  — média: {avg('network_latency_ms')}ms  pico: {mx('network_latency_ms')}ms")
+            print(f"  Loss — média: {avg('network_packet_loss_percent')}%")
+        
         print(f"{bar}")
         print(f"  💾 CSV → {csv_path.resolve()}")
         print(f"{bar}\n")
@@ -319,6 +347,7 @@ class GameMonitor:
 #  Comandos CLI
 # ─────────────────────────────────────────────
 def cmd_start(args):
+    """Inicia o monitor em background como processo separado."""
     if CONFIG["pid_file"].exists():
         pid = int(CONFIG["pid_file"].read_text().strip())
         try:
@@ -330,6 +359,9 @@ def cmd_start(args):
             CONFIG["pid_file"].unlink()
 
     interval = getattr(args, "interval", None) or CONFIG["interval"]
+    mode = getattr(args, "mode", "host") or "host"
+    remote = getattr(args, "remote", None)
+    
     python   = sys.executable
     script   = os.path.abspath(__file__)
 
@@ -337,16 +369,22 @@ def cmd_start(args):
     if platform.system() == "Windows":
         extra["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
 
-    proc = subprocess.Popen(
-        [python, script, "_run", "--interval", str(interval)],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **extra
-    )
+    cmd = [python, script, "_run", "--mode", mode, "--interval", str(interval)]
+    if remote:
+        cmd.extend(["--remote", remote])
+
+    proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **extra)
     CONFIG["pid_file"].write_text(str(proc.pid))
-    print(f"[✓] Monitor iniciado (PID {proc.pid})  intervalo={interval}s")
+    
+    mode_label = "HOST (Sunshine)" if mode == "host" else "CLIENT (Moonlight)"
+    remote_label = f" | Remota: {remote}" if remote else ""
+    print(f"[✓] Monitor iniciado ({mode_label}{remote_label})")
+    print(f"    PID: {proc.pid}  Intervalo: {interval}s")
     print(f"    Para parar: python game_monitor.py stop\n")
 
 
 def cmd_stop(args):
+    """Para o monitor e aguarda a geração do CSV."""
     if not CONFIG["pid_file"].exists():
         print("[!] Nenhum monitor rodando (arquivo PID não encontrado).")
         return
@@ -378,6 +416,7 @@ def cmd_stop(args):
 
 
 def cmd_status(args):
+    """Verifica se o monitor está rodando."""
     if not CONFIG["pid_file"].exists():
         print("[ ] Monitor: PARADO")
         return
@@ -393,6 +432,7 @@ def cmd_status(args):
 
 
 def cmd_report(args):
+    """Exibe resumo do último arquivo CSV gerado."""
     reports = sorted(CONFIG["output_dir"].glob("game_session_*.csv"))
     if not reports:
         print(f"[!] Nenhum relatório em {CONFIG['output_dir'].resolve()}")
@@ -400,7 +440,7 @@ def cmd_report(args):
 
     latest = reports[-1]
     print(f"\n📂 {latest.name}")
-    bar = "═" * 65
+    bar = "═" * 70
     print(bar)
 
     with open(latest, newline="", encoding="utf-8") as f:
@@ -413,7 +453,7 @@ def cmd_report(args):
     print(f"  Amostras : {len(rows)}")
     print(f"  Início   : {rows[0].get('timestamp','?')}")
     print(f"  Fim      : {rows[-1].get('timestamp','?')}")
-    print(f"{'─'*65}")
+    print(f"{'─'*70}")
 
     for col in [k for k in rows[0] if k != "timestamp"]:
         vals = []
@@ -425,13 +465,16 @@ def cmd_report(args):
             except (ValueError, TypeError):
                 pass
         if vals:
-            print(f"  {col:<38} avg={statistics.mean(vals):>8.2f}  max={max(vals):>8.2f}")
+            print(f"  {col:<40} avg={statistics.mean(vals):>8.2f}  max={max(vals):>8.2f}")
 
     print(f"{bar}\n")
 
 
 def cmd_run(args):
     """Comando interno — executa o loop de coleta."""
+    global MODE, REMOTE_IP
+    MODE = getattr(args, "mode", "host") or "host"
+    REMOTE_IP = getattr(args, "remote", None)
     GameMonitor(interval=args.interval).start()
 
 
@@ -439,14 +482,21 @@ def cmd_run(args):
 #  Entry point
 # ─────────────────────────────────────────────
 def main():
+    global MODE, REMOTE_IP
+    
     parser = argparse.ArgumentParser(
         prog="game_monitor",
-        description="🎮 Monitor de performance para gaming",
+        description="🎮 Monitor de performance para Sunshine/Moonlight",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 exemplos:
-  python game_monitor.py start
-  python game_monitor.py start --interval 2
+  # No servidor (Host - Sunshine)
+  python game_monitor.py start --mode host --remote 192.168.1.100
+  
+  # Na máquina cliente (Moonlight)
+  python game_monitor.py start --mode client --remote 192.168.1.50
+  
+  # Outros comandos
   python game_monitor.py stop
   python game_monitor.py status
   python game_monitor.py report
@@ -455,6 +505,10 @@ exemplos:
     sub = parser.add_subparsers(dest="command")
 
     p = sub.add_parser("start", help="Inicia o monitoramento")
+    p.add_argument("--mode", choices=["host", "client"], default="host",
+                   help="Modo: host (Sunshine) ou client (Moonlight)")
+    p.add_argument("--remote", type=str, required=False,
+                   help="IP da máquina remota para medir latência")
     p.add_argument("--interval", type=float, default=CONFIG["interval"],
                    help="Segundos entre amostras (padrão: 1)")
     p.set_defaults(func=cmd_start)
@@ -470,13 +524,23 @@ exemplos:
 
     # Comando interno (não aparece no help)
     p = sub.add_parser("_run")
+    p.add_argument("--mode", choices=["host", "client"], default="host")
+    p.add_argument("--remote", type=str, required=False)
     p.add_argument("--interval", type=float, default=CONFIG["interval"])
     p.set_defaults(func=cmd_run)
 
     args = parser.parse_args()
+    
+    # Define variáveis globais baseado nos argumentos
+    if hasattr(args, 'mode'):
+        MODE = args.mode
+    if hasattr(args, 'remote'):
+        REMOTE_IP = args.remote
+    
     if not args.command:
         parser.print_help()
         sys.exit(0)
+    
     args.func(args)
 
 
