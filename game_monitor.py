@@ -141,7 +141,43 @@ class MetricsCollector:
             except Exception:
                 pass
         
-        # Fallback: tenta GPU integrada Intel Iris Xe ou AMD via WMI
+        # Fallback: tenta diretamente via nvidia-smi (se disponível)
+        try:
+            import shutil
+            if shutil.which("nvidia-smi"):
+                out = subprocess.run(
+                    ["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu", "--format=csv,noheader,nounits"],
+                    capture_output=True, text=True, timeout=2
+                ).stdout.strip()
+                if out:
+                    parts = [p.strip() for p in out.split(',')]
+                    if len(parts) >= 4:
+                        try:
+                            util = float(parts[0])
+                        except Exception:
+                            util = None
+                        try:
+                            mem_used = float(parts[1])
+                        except Exception:
+                            mem_used = None
+                        try:
+                            mem_total = float(parts[2])
+                        except Exception:
+                            mem_total = None
+                        try:
+                            temp = float(parts[3])
+                        except Exception:
+                            temp = None
+                        return {
+                            "gpu_usage_percent": round(util, 1) if util is not None else None,
+                            "gpu_mem_used_mb":   round(mem_used, 1) if mem_used is not None else None,
+                            "gpu_mem_total_mb":  round(mem_total, 1) if mem_total is not None else None,
+                            "gpu_temp_c":        round(temp, 1) if temp is not None else None,
+                        }
+        except Exception:
+            pass
+
+        # Fallback: tenta GPU integrada Intel Iris Xe, AMD ou NVIDIA via WMI
         if platform.system() == "Windows":
             try:
                 result = subprocess.run(
@@ -150,7 +186,7 @@ class MetricsCollector:
                 )
                 # Se conseguiu listar, marca como disponível mas valores ainda None
                 # (WMI não fornece % de uso direto sem contadores)
-                if "Intel" in result.stdout or "AMD" in result.stdout:
+                if "Intel" in result.stdout or "AMD" in result.stdout or "NVIDIA" in result.stdout:
                     # Retorna com valores None pois não conseguimos ainda
                     return empty
             except Exception:
