@@ -1,6 +1,0 @@
-timestamp,cpu_usage_percent,cpu_freq_mhz,cpu_cores_logical,ram_used_gb,ram_total_gb,ram_usage_percent,swap_used_gb,gpu_usage_percent,gpu_mem_used_mb,gpu_mem_total_mb,gpu_temp_c,network_latency_ms,network_packet_loss_percent
-2026-05-22 08:55:49,37.1,1300.0,12,8.17,16.85,48.5,0.87,,,,,,
-2026-05-22 08:55:53,25.8,1300.0,12,7.61,16.85,45.2,0.86,,,,,,
-2026-05-22 08:55:56,27.8,1300.0,12,7.91,16.85,47.0,0.86,,,,,,
-2026-05-22 08:55:59,15.4,1300.0,12,7.88,16.85,46.8,0.86,,,,,,
-2026-05-22 08:56:03,16.1,1300.0,12,7.94,16.85,47.1,0.86,,,,,,

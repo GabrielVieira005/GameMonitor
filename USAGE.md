@@ -5,7 +5,7 @@ Monitor de performance para streaming de jogos via Sunshine/Moonlight com coleta
 ## Instalação
 
 ```bash
-pip install psutil gputil
+pip install -r requirements.txt
 ```
 
 ## Uso
@@ -58,7 +58,6 @@ python game_monitor.py status
 - ✓ CPU (uso %, frequência MHz, núcleos)
 - ✓ RAM (uso GB, percentual)
 - ✓ GPU (uso %, memória, temperatura)
-- ⏳ FPS (pendente - integração com RTSS/Afterburner)
 
 **De Rede:**
 - ✓ Latência (ms) para a máquina remota
@@ -92,8 +91,7 @@ python game_monitor.py report
 
 - **Intervalo**: Use `--interval 2` para coletar a cada 2 segundos (padrão: 1s)
 - **IPs Locais**: No Windows, use `ipconfig` para descobrir seu IP
-- **GPU NVIDIA**: Instale CUDA Toolkit para leituras mais precisas
-- **FPS**: Para medir FPS, considere usar RTSS (RivaTuner Statistics Server) junto
+- **GPU NVIDIA**: Instale `GPUtil` (`pip install gputil`) para leituras adicionais
 
 ## Solução de Problemas
 

@@ -1,10 +1,5 @@
 # -*- coding: utf-8 -*-
 """
-╔════════════════════════════════════════════════════════════╗
-║         GAME PERFORMANCE MONITOR para Sunshine/Moonlight   ║
-║   CPU | GPU | RAM | Latência | Packet Loss | FPS           ║
-╚════════════════════════════════════════════════════════════╝
-
 Monitora performance de hardware em tempo real para streaming de jogos.
 
 Uso:
@@ -28,41 +23,39 @@ import statistics
 from datetime import datetime
 from pathlib import Path
 
-# Força encoding UTF-8 no console do Windows
-if sys.platform == "win32":
-    import io
-    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
-    sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8')
+# Bibliotecas auxiliares importadas no topo por boas práticas.
+import io
+import re
+import shutil
 
-# ─────────────────────────────────────────────
-#  Instala dependências automaticamente
-# ─────────────────────────────────────────────
-def check_dependencies():
-    missing = []
-    try:
-        import psutil
-    except ImportError:
-        missing.append("psutil")
-    try:
-        import GPUtil
-    except ImportError:
-        missing.append("GPUtil")
-        
-    if missing:
-        print(f"[!] Instalando dependências: {', '.join(missing)}")
-        subprocess.check_call([sys.executable, "-m", "pip", "install"] + missing,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        print("[✓] Dependências instaladas!\n")
+# Dependências de terceiros
+try:
+    import psutil
+except Exception:
+    print("[!] Dependência ausente: psutil\nInstale com: pip install -r requirements.txt")
+    sys.exit(1)
 
-check_dependencies()
-
-import psutil
 try:
     import GPUtil
     GPU_AVAILABLE = True
 except Exception:
+    GPUtil = None
     GPU_AVAILABLE = False
 
+# Força encoding UTF-8 no console do Windows (com proteção)
+if sys.platform == "win32":
+    try:
+        # Nem todos os ambientes expõem 'buffer' (ex: alguns runners); cheque antes
+        if hasattr(sys.stdout, "buffer"):
+            sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
+            sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding='utf-8')
+    except Exception:
+        # Falha ao reencodar: não interromper a execução
+        pass
+
+# ─────────────────────────────────────────────
+#  Instala dependências automaticamente
+# ─────────────────────────────────────────────
 # ─────────────────────────────────────────────
 #  Configurações globais
 # ─────────────────────────────────────────────
@@ -91,7 +84,6 @@ class MetricsCollector:
             "cpu",
             "ram",
             "gpu",
-            "fps",
             "network_latency",
             "network_packetloss",
         ]
@@ -143,7 +135,6 @@ class MetricsCollector:
         
         # Fallback: tenta diretamente via nvidia-smi (se disponível)
         try:
-            import shutil
             if shutil.which("nvidia-smi"):
                 out = subprocess.run(
                     ["nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu", "--format=csv,noheader,nounits"],
@@ -195,7 +186,6 @@ class MetricsCollector:
         return empty
 
     def collect_network_latency(self):
-        import re
         # Se não há IP remoto, retorna None
         if not REMOTE_IP:
             return {"network_latency_ms": None}
@@ -215,7 +205,6 @@ class MetricsCollector:
         return {"network_latency_ms": latency_ms}
 
     def collect_network_packetloss(self):
-        import re
         # Se não há IP remoto, retorna None
         if not REMOTE_IP:
             return {"network_packet_loss_percent": None}
@@ -295,27 +284,12 @@ class GameMonitor:
             
             data = self.collector.collect_all()
             self.records.append(data)
-            self._print_line(data)
             time.sleep(self.interval)
         
         self._save_and_exit()
 
     def _print_line(self, d):
-        ts   = d.get("timestamp", "")
-        cpu  = d.get("cpu_usage_percent", "?")
-        ram  = d.get("ram_usage_percent", "?")
-        gpu  = d.get("gpu_usage_percent")
-        fps  = d.get("fps")
-        lat  = d.get("network_latency_ms")
-        loss = d.get("network_packet_loss_percent")
-
-        gpu_s  = f"{gpu}%"  if gpu  is not None else "N/A"
-        fps_s  = str(fps)   if fps  is not None else "N/A"
-        lat_s  = f"{lat}ms" if lat  is not None else "timeout"
-        loss_s = f"{loss}%" if loss is not None else "?"
-
-        print(f"[{ts}]  CPU:{cpu:>5}%  RAM:{ram:>5}%  "
-              f"GPU:{gpu_s:>7}  FPS:{fps_s:>4}  Lat:{lat_s:>8}  Loss:{loss_s:>5}")
+        return
 
     def _handle_stop(self, signum, frame):
         self.running = False
@@ -326,7 +300,6 @@ class GameMonitor:
         if not self.records:
             print("[!] Nenhum dado coletado.")
             sys.exit(0)
-
         try:
             CONFIG["output_dir"].mkdir(parents=True, exist_ok=True)
             ts       = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -336,47 +309,12 @@ class GameMonitor:
                 writer = csv.DictWriter(f, fieldnames=self.records[0].keys())
                 writer.writeheader()
                 writer.writerows(self.records)
-
-            self._print_summary(csv_path)
+            pass
         except Exception as e:
             print(f"[!] Erro ao salvar CSV: {e}")
         finally:
             sys.exit(0)
 
-    def _print_summary(self, csv_path):
-        """Exibe resumo da sessão de monitoramento."""
-        n   = len(self.records)
-        bar = "═" * 70
-
-        def avg(key):
-            """Calcula média dos valores de uma coluna."""
-            v = [r[key] for r in self.records if r.get(key) not in (None, "")]
-            return round(statistics.mean(v), 2) if v else "N/A"
-
-        def mx(key):
-            """Retorna valor máximo de uma coluna."""
-            v = [r[key] for r in self.records if r.get(key) not in (None, "")]
-            return max(v) if v else "N/A"
-
-        print(f"\n{bar}")
-        print(f"  📊 RESUMO DA SESSÃO  ({n} amostras)")
-        print(f"{bar}")
-        print(f"  CPU  — média: {avg('cpu_usage_percent')}%   pico: {mx('cpu_usage_percent')}%")
-        print(f"  RAM  — média: {avg('ram_usage_percent')}%   pico: {mx('ram_usage_percent')}%")
-        
-        if GPU_AVAILABLE:
-            print(f"  GPU  — média: {avg('gpu_usage_percent')}%   pico: {mx('gpu_usage_percent')}%")
-        
-        if avg('fps') != "N/A":
-            print(f"  FPS  — média: {avg('fps')}       pico: {mx('fps')}")
-        
-        if avg('network_latency_ms') != "N/A":
-            print(f"  Lat  — média: {avg('network_latency_ms')}ms  pico: {mx('network_latency_ms')}ms")
-            print(f"  Loss — média: {avg('network_packet_loss_percent')}%")
-        
-        print(f"{bar}")
-        print(f"  💾 CSV → {csv_path.resolve()}")
-        print(f"{bar}\n")
 
 
 # ─────────────────────────────────────────────
@@ -385,14 +323,27 @@ class GameMonitor:
 def cmd_start(args):
     """Inicia o monitor em background como processo separado."""
     if CONFIG["pid_file"].exists():
-        pid = int(CONFIG["pid_file"].read_text().strip())
         try:
-            if psutil.Process(pid).is_running():
-                print(f"[!] Monitor já está rodando (PID {pid}).")
-                print(f"    Use 'python game_monitor.py stop' primeiro.")
-                return
-        except psutil.NoSuchProcess:
-            CONFIG["pid_file"].unlink()
+            pid = int(CONFIG["pid_file"].read_text().strip())
+        except Exception:
+            # Arquivo PID inválido — remover e prosseguir
+            try:
+                CONFIG["pid_file"].unlink()
+            except Exception:
+                pass
+            pid = None
+
+        if pid:
+            try:
+                if psutil.Process(pid).is_running():
+                    print(f"[!] Monitor já está rodando (PID {pid}).")
+                    print(f"    Use 'python game_monitor.py stop' primeiro.")
+                    return
+            except psutil.NoSuchProcess:
+                try:
+                    CONFIG["pid_file"].unlink()
+                except Exception:
+                    pass
 
     interval = getattr(args, "interval", None) or CONFIG["interval"]
     mode = getattr(args, "mode", "host") or "host"
@@ -424,8 +375,16 @@ def cmd_stop(args):
     if not CONFIG["pid_file"].exists():
         print("[!] Nenhum monitor rodando (arquivo PID não encontrado).")
         return
+    try:
+        pid = int(CONFIG["pid_file"].read_text().strip())
+    except Exception:
+        print("[!] Arquivo PID inválido — removendo e abortando.")
+        try:
+            CONFIG["pid_file"].unlink()
+        except Exception:
+            pass
+        return
 
-    pid = int(CONFIG["pid_file"].read_text().strip())
     try:
         proc = psutil.Process(pid)
         
