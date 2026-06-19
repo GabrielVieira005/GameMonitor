@@ -54,9 +54,6 @@ if sys.platform == "win32":
         pass
 
 # ─────────────────────────────────────────────
-#  Instala dependências automaticamente
-# ─────────────────────────────────────────────
-# ─────────────────────────────────────────────
 #  Configurações globais
 # ─────────────────────────────────────────────
 SCRIPT_DIR = Path(__file__).parent.absolute()
@@ -175,10 +172,7 @@ class MetricsCollector:
                     ["wmic", "path", "win32_videocontroller", "get", "name"],
                     capture_output=True, text=True, timeout=2
                 )
-                # Se conseguiu listar, marca como disponível mas valores ainda None
-                # (WMI não fornece % de uso direto sem contadores)
                 if "Intel" in result.stdout or "AMD" in result.stdout or "NVIDIA" in result.stdout:
-                    # Retorna com valores None pois não conseguimos ainda
                     return empty
             except Exception:
                 pass
@@ -186,7 +180,6 @@ class MetricsCollector:
         return empty
 
     def collect_network_latency(self):
-        # Se não há IP remoto, retorna None
         if not REMOTE_IP:
             return {"network_latency_ms": None}
         
@@ -205,7 +198,6 @@ class MetricsCollector:
         return {"network_latency_ms": latency_ms}
 
     def collect_network_packetloss(self):
-        # Se não há IP remoto, retorna None
         if not REMOTE_IP:
             return {"network_packet_loss_percent": None}
         
@@ -288,9 +280,6 @@ class GameMonitor:
         
         self._save_and_exit()
 
-    def _print_line(self, d):
-        return
-
     def _handle_stop(self, signum, frame):
         self.running = False
         print("\n\n[✓] Finalizando coleta...")
@@ -326,7 +315,6 @@ def cmd_start(args):
         try:
             pid = int(CONFIG["pid_file"].read_text().strip())
         except Exception:
-            # Arquivo PID inválido — remover e prosseguir
             try:
                 CONFIG["pid_file"].unlink()
             except Exception:
@@ -469,7 +457,7 @@ def cmd_run(args):
     """Comando interno — executa o loop de coleta."""
     global MODE, REMOTE_IP
     MODE = getattr(args, "mode", "host") or "host"
-    REMOTE_IP = getattr(args, "remote", None)
+    REMOTE_IP = getattr(args, "remote", None) or "10.132.96.198"
     GameMonitor(interval=args.interval).start()
 
 
@@ -502,8 +490,8 @@ exemplos:
     p = sub.add_parser("start", help="Inicia o monitoramento")
     p.add_argument("--mode", choices=["host", "client"], default="host",
                    help="Modo: host (Sunshine) ou client (Moonlight)")
-    p.add_argument("--remote", type=str, required=False,
-                   help="IP da máquina remota para medir latência")
+    p.add_argument("--remote", type=str, default="10.132.96.198", required=False,
+                   help="IP da máquina remota para medir latência (padrão: 10.132.96.198)")
     p.add_argument("--interval", type=float, default=CONFIG["interval"],
                    help="Segundos entre amostras (padrão: 1)")
     p.set_defaults(func=cmd_start)
